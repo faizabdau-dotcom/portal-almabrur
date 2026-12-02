@@ -14479,6 +14479,12 @@ function loadDataKelas() {
         }
       });
 
+      const activeData = data.filter(item => (Number(item.jml_santri) || 0) > 0);
+      if (activeData.length === 0) {
+        container.innerHTML = '<div class="alert alert-info">Tidak ada kelas dengan santri aktif ditemukan</div>';
+        return;
+      }
+
       let html = `
         <table class="table table-bordered table-hover align-middle">
           <thead class="table-light">
@@ -14496,7 +14502,7 @@ function loadDataKelas() {
           <tbody>
       `;
 
-      data.forEach((item, index) => {
+      activeData.forEach((item, index) => {
         const jamVal = item.jam_masuk && item.jam_masuk !== '-' ? item.jam_masuk : '-';
         html += `
           <tr>
@@ -16257,7 +16263,7 @@ function ensureModalAturKelas() {
             </div>
             <div class="col-md-3 col-12">
               <div class="form-check form-switch small mb-0">
-                <input class="form-check-input" type="checkbox" id="atur_kelas_hide_empty" onchange="renderModalAturKelasTable()">
+                <input class="form-check-input" type="checkbox" id="atur_kelas_hide_empty" checked onchange="renderModalAturKelasTable()">
                 <label class="form-check-label" for="atur_kelas_hide_empty">Sembunyikan kelas 0 santri</label>
               </div>
             </div>
@@ -16390,25 +16396,33 @@ function renderModalAturKelasTable() {
   if (!wrapEl) return;
 
   const kw = String(document.getElementById('atur_kelas_search')?.value || '').trim().toLowerCase();
+  const hideEmptyEl = document.getElementById('atur_kelas_hide_empty');
+  const hideEmpty = hideEmptyEl ? !!hideEmptyEl.checked : true;
+  const visibleBase = hideEmpty
+    ? _aturKelasRows.filter(r => (Number(r.jmlSantri) || 0) > 0)
+    : _aturKelasRows;
+
   const waliUsage = {};
   let waliFilled = 0;
   let shiftFilled = 0;
   let changedCnt = 0;
 
-  _aturKelasRows.forEach(r => {
+  visibleBase.forEach(r => {
     if (r.wali) {
       waliFilled++;
       const wu = r.wali.toUpperCase();
       waliUsage[wu] = (waliUsage[wu] || 0) + 1;
     }
     if (r.shift) shiftFilled++;
+  });
+  _aturKelasRows.forEach(r => {
     if (r.wali !== r.initWali || r.shift !== r.initShift || r.lokasi !== r.initLokasi) changedCnt++;
   });
 
   const infoBadge = document.getElementById('atur_kelas_badge_info');
   if (infoBadge) {
     infoBadge.className = 'badge bg-primary';
-    infoBadge.textContent = `Total: ${_aturKelasRows.length} kelas • Wali: ${waliFilled}/${_aturKelasRows.length} • Shift: ${shiftFilled}/${_aturKelasRows.length}`;
+    infoBadge.textContent = `Total: ${visibleBase.length} kelas • Wali: ${waliFilled}/${visibleBase.length} • Shift: ${shiftFilled}/${visibleBase.length}`;
   }
   const chBadge = document.getElementById('atur_kelas_badge_changed');
   if (chBadge) {
@@ -16420,9 +16434,7 @@ function renderModalAturKelasTable() {
     }
   }
 
-  const hideEmpty = !!document.getElementById('atur_kelas_hide_empty')?.checked;
-  const filtered = _aturKelasRows.filter(r => {
-    if (hideEmpty && (Number(r.jmlSantri) || 0) === 0) return false;
+  const filtered = visibleBase.filter(r => {
     if (!kw) return true;
     return r.kelas.toLowerCase().includes(kw) ||
       r.wali.toLowerCase().includes(kw) ||

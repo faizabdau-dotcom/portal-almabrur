@@ -14453,6 +14453,8 @@ function loadKelasPage() {
   loadDataKelas();
 }
 
+let _rekapSantriCountByKelas = {}; // { 'JILID 1 A': { total, l, p } }
+
 function loadDataKelas() {
   const container = document.getElementById('kelasResultContainer');
   if (!container) return;
@@ -14464,6 +14466,18 @@ function loadDataKelas() {
         container.innerHTML = '<div class="alert alert-info">Tidak ada data kelas ditemukan</div>';
         return;
       }
+
+      _rekapSantriCountByKelas = {};
+      data.forEach(item => {
+        const kU = String(item.nama_kelas || '').trim().toUpperCase();
+        if (kU) {
+          _rekapSantriCountByKelas[kU] = {
+            total: Number(item.jml_santri) || 0,
+            l: Number(item.jml_l) || 0,
+            p: Number(item.jml_p) || 0
+          };
+        }
+      });
 
       let html = `
         <table class="table table-bordered table-hover align-middle">
@@ -16237,11 +16251,17 @@ function ensureModalAturKelas() {
         </div>
         <div class="modal-body p-3">
           <div class="row g-2 align-items-center mb-3">
-            <div class="col-md-5 col-12">
+            <div class="col-md-4 col-12">
               <input type="text" class="form-control form-control-sm" id="atur_kelas_search"
                 placeholder="Cari nama kelas, wali kelas, shift, atau lokasi..." oninput="renderModalAturKelasTable()">
             </div>
-            <div class="col-md-7 col-12 d-flex flex-wrap justify-content-md-end align-items-center gap-2 small">
+            <div class="col-md-3 col-12">
+              <div class="form-check form-switch small mb-0">
+                <input class="form-check-input" type="checkbox" id="atur_kelas_hide_empty" onchange="renderModalAturKelasTable()">
+                <label class="form-check-label" for="atur_kelas_hide_empty">Sembunyikan kelas 0 santri</label>
+              </div>
+            </div>
+            <div class="col-md-5 col-12 d-flex flex-wrap justify-content-md-end align-items-center gap-2 small">
               <span id="atur_kelas_badge_info" class="badge bg-secondary"></span>
               <span id="atur_kelas_badge_changed" class="badge bg-warning text-dark" style="display:none;"></span>
             </div>
@@ -16278,45 +16298,84 @@ function bukaModalAturKelas() {
   modal.show();
 
   const loadBoth = () => {
+    let kelasRes = null;
+    let rekapDone = false;
+    let kelasDone = false;
+
+    const finishRender = () => {
+      if (!kelasDone || !rekapDone) return;
+      collectShiftLokasiOptionsKnk(kelasRes || []);
+      const rows = [];
+      const seen = new Set();
+      (kelasRes || []).forEach(k => {
+        const nk = String(k.Nama_Kelas || k['Nama Kelas'] || '').trim();
+        const u = nk.toUpperCase();
+        if (!nk || u === 'RAPAT' || u === 'ISTIGHOSAH' || u === 'LAIN-LAIN' || seen.has(u)) return;
+        seen.add(u);
+        const rawWali = String(k.Ustadz_Wali || k['Ustadz Wali'] || k.Wali_Kelas || k['Wali Kelas'] || '').trim();
+        const normWali = normalizeWaliGuruNameKnk(rawWali);
+        const rawShift = extractShiftFromKelasRowKnk(k);
+        const rawLokasi = extractLokasiFromKelasRowKnk(k);
+        const cnt = _rekapSantriCountByKelas[u] || { total: 0, l: 0, p: 0 };
+        rows.push({
+          kelas: nk,
+          jmlSantri: cnt.total,
+          jmlL: cnt.l,
+          jmlP: cnt.p,
+          wali: normWali,
+          initWali: normWali,
+          shift: rawShift,
+          initShift: rawShift,
+          lokasi: rawLokasi,
+          initLokasi: rawLokasi
+        });
+      });
+
+      rows.sort((a, b) => {
+        const ra = KENAIKAN_LEVEL_ORDER.indexOf(extractTingkatKelasKenaikan(a.kelas));
+        const rb = KENAIKAN_LEVEL_ORDER.indexOf(extractTingkatKelasKenaikan(b.kelas));
+        if (ra !== rb) return (ra === -1 ? 999 : ra) - (rb === -1 ? 999 : rb);
+        return a.kelas.localeCompare(b.kelas);
+      });
+
+      _aturKelasRows = rows;
+      renderModalAturKelasTable();
+    };
+
     google.script.run
       .withSuccessHandler(function(kelasList) {
-        collectShiftLokasiOptionsKnk(kelasList || []);
-        const rows = [];
-        const seen = new Set();
-        (kelasList || []).forEach(k => {
-          const nk = String(k.Nama_Kelas || k['Nama Kelas'] || '').trim();
-          const u = nk.toUpperCase();
-          if (!nk || u === 'RAPAT' || u === 'ISTIGHOSAH' || u === 'LAIN-LAIN' || seen.has(u)) return;
-          seen.add(u);
-          const rawWali = String(k.Ustadz_Wali || k['Ustadz Wali'] || k.Wali_Kelas || k['Wali Kelas'] || '').trim();
-          const normWali = normalizeWaliGuruNameKnk(rawWali);
-          const rawShift = extractShiftFromKelasRowKnk(k);
-          const rawLokasi = extractLokasiFromKelasRowKnk(k);
-          rows.push({
-            kelas: nk,
-            wali: normWali,
-            initWali: normWali,
-            shift: rawShift,
-            initShift: rawShift,
-            lokasi: rawLokasi,
-            initLokasi: rawLokasi
-          });
-        });
-
-        rows.sort((a, b) => {
-          const ra = KENAIKAN_LEVEL_ORDER.indexOf(extractTingkatKelasKenaikan(a.kelas));
-          const rb = KENAIKAN_LEVEL_ORDER.indexOf(extractTingkatKelasKenaikan(b.kelas));
-          if (ra !== rb) return (ra === -1 ? 999 : ra) - (rb === -1 ? 999 : rb);
-          return a.kelas.localeCompare(b.kelas);
-        });
-
-        _aturKelasRows = rows;
-        renderModalAturKelasTable();
+        kelasRes = kelasList || [];
+        kelasDone = true;
+        finishRender();
       })
       .withFailureHandler(function(err) {
         if (wrapEl) wrapEl.innerHTML = `<div class="alert alert-danger mb-0">Gagal memuat data kelas: ${escapeHtmlKnk(err.message || err)}</div>`;
       })
       .getKelasList();
+
+    google.script.run
+      .withSuccessHandler(function(rekapData) {
+        if (Array.isArray(rekapData)) {
+          _rekapSantriCountByKelas = {};
+          rekapData.forEach(item => {
+            const kU = String(item.nama_kelas || '').trim().toUpperCase();
+            if (kU) {
+              _rekapSantriCountByKelas[kU] = {
+                total: Number(item.jml_santri) || 0,
+                l: Number(item.jml_l) || 0,
+                p: Number(item.jml_p) || 0
+              };
+            }
+          });
+        }
+        rekapDone = true;
+        finishRender();
+      })
+      .withFailureHandler(function() {
+        rekapDone = true;
+        finishRender();
+      })
+      .getRekapDataKelas();
   };
 
   if (!_knkGuruLoaded) {
@@ -16361,7 +16420,9 @@ function renderModalAturKelasTable() {
     }
   }
 
+  const hideEmpty = !!document.getElementById('atur_kelas_hide_empty')?.checked;
   const filtered = _aturKelasRows.filter(r => {
+    if (hideEmpty && (Number(r.jmlSantri) || 0) === 0) return false;
     if (!kw) return true;
     return r.kelas.toLowerCase().includes(kw) ||
       r.wali.toLowerCase().includes(kw) ||
@@ -16388,10 +16449,16 @@ function renderModalAturKelasTable() {
     if (wChanged) badges.push('<span class="badge bg-success bg-opacity-75" style="font-size:0.7rem;">Diubah</span>');
     if (usageCnt > 1) badges.push(`<span class="badge bg-info text-dark" style="font-size:0.7rem;">Rangkap ${usageCnt} kelas</span>`);
 
+    const jml = Number(r.jmlSantri) || 0;
+    const santriBadgeHtml = jml > 0
+      ? `<span class="badge bg-dark px-2 py-1">${jml}</span><div class="text-muted" style="font-size:0.72rem;">${r.jmlL || 0}L / ${r.jmlP || 0}P</div>`
+      : `<span class="badge bg-secondary bg-opacity-50">0</span>`;
+
     return `
-      <tr>
+      <tr class="${jml === 0 ? 'table-light' : ''}">
         <td class="text-center text-muted">${idx + 1}</td>
-        <td class="fw-bold text-primary">${escapeHtmlKnk(r.kelas)}</td>
+        <td class="fw-bold ${jml > 0 ? 'text-primary' : 'text-muted'}">${escapeHtmlKnk(r.kelas)}</td>
+        <td class="text-center">${santriBadgeHtml}</td>
         <td>
           <select class="form-select form-select-sm ${wCls}" data-kelas="${escapeHtmlKnk(r.kelas)}" onchange="ubahFieldModalAturKelas(this, 'wali')">
             ${buildWaliKelasSelectOptionsKnk(r.wali)}
@@ -16417,11 +16484,12 @@ function renderModalAturKelasTable() {
       <table class="table table-bordered table-hover table-sm align-middle mb-0" style="font-size:0.86rem;">
         <thead class="table-light sticky-top">
           <tr>
-            <th style="width:45px;" class="text-center">No</th>
-            <th style="min-width:155px;">Nama Kelas</th>
-            <th style="min-width:240px;"><i class="fas fa-chalkboard-teacher text-success me-1"></i>Wali Kelas</th>
-            <th style="min-width:190px;"><i class="fas fa-clock text-warning me-1"></i>Shift / Jam Masuk</th>
-            <th style="min-width:165px;"><i class="fas fa-map-marker-alt text-danger me-1"></i>Lokasi Kelas</th>
+            <th style="width:42px;" class="text-center">No</th>
+            <th style="min-width:145px;">Nama Kelas</th>
+            <th style="width:88px;" class="text-center"><i class="fas fa-users text-primary me-1"></i>Santri</th>
+            <th style="min-width:230px;"><i class="fas fa-chalkboard-teacher text-success me-1"></i>Wali Kelas</th>
+            <th style="min-width:185px;"><i class="fas fa-clock text-warning me-1"></i>Shift / Jam Masuk</th>
+            <th style="min-width:160px;"><i class="fas fa-map-marker-alt text-danger me-1"></i>Lokasi Kelas</th>
           </tr>
         </thead>
         <tbody>${rowsHtml}</tbody>

@@ -12232,6 +12232,7 @@ const KALDIK_TIPE_META = {
 
 let _kaldikNasionalAll = [];       // Semua data PHBN/PHBI dari sheet Kalender_Nasional
 let _kaldikDaftarSaved = [];       // Daftar TA Kaldik tersimpan
+let _kaldikExtraMonths = [];       // Bulan tambahan manual ['YYYY-MM', ...]
 let _kaldikState = {
   tahun_ajaran: '20262',
   judul: '',
@@ -12783,6 +12784,9 @@ function pilihKaldikTersimpan(ta) {
         events: d.events || {},
         isDirty: false
       };
+      _kaldikExtraMonths = Array.isArray(d.config && d.config.extraMonths)
+        ? d.config.extraMonths.filter(ym => /^\d{4}-\d{2}$/.test(String(ym || '')))
+        : [];
 
       // Isi kembali form generator untuk Admin
       if (isAdminKalender()) {
@@ -12951,6 +12955,7 @@ function klikGenerateKaldik() {
       events: res.events,
       isDirty: true
     };
+    _kaldikExtraMonths = [];
 
     renderWorkspaceKaldikKBM();
     showToast(`Kaldik berhasil di-generate: ${res.totalKbm} pertemuan KBM (${kaldikFormatIndo(res.tglMulai)} s.d. ${kaldikFormatIndo(res.tglSelesai)})`, 'success');
@@ -12973,7 +12978,7 @@ function getMonthsSpan(startIso, endIso) {
   const endY = e.getFullYear();
   const endM = e.getMonth();
   let guard = 0;
-  while ((y < endY || (y === endY && m <= endM)) && guard < 24) {
+  while ((y < endY || (y === endY && m <= endM)) && guard < 36) {
     months.push({ year: y, month: m, ym: `${y}-${kaldikPad2(m + 1)}` });
     m++;
     if (m > 11) { m = 0; y++; }
@@ -12982,7 +12987,35 @@ function getMonthsSpan(startIso, endIso) {
   return months;
 }
 
-function buildMonthGridHtml(year, month, events, liburFallbackMap, allowClick, kbmCountBulan, kbmSeqMap) {
+function getDisplayedMonthsKaldik(startIso, endIso) {
+  const baseMonths = getMonthsSpan(startIso, endIso);
+  const byYm = {};
+  baseMonths.forEach(mo => { byYm[mo.ym] = mo; });
+  (_kaldikExtraMonths || []).forEach(ym => {
+    const match = String(ym || '').match(/^(\d{4})-(\d{2})$/);
+    if (!match) return;
+    const y = parseInt(match[1], 10);
+    const m = parseInt(match[2], 10) - 1;
+    if (m >= 0 && m <= 11 && !byYm[ym]) {
+      byYm[ym] = { year: y, month: m, ym };
+    }
+  });
+  return Object.values(byYm).sort((a, b) => a.ym.localeCompare(b.ym));
+}
+
+function getNextMonthObjKaldik(months) {
+  if (!months || months.length === 0) {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth(), ym: `${now.getFullYear()}-${kaldikPad2(now.getMonth() + 1)}` };
+  }
+  const last = months[months.length - 1];
+  let ny = last.year;
+  let nm = last.month + 1;
+  if (nm > 11) { nm = 0; ny++; }
+  return { year: ny, month: nm, ym: `${ny}-${kaldikPad2(nm + 1)}` };
+}
+
+function buildMonthGridHtml(year, month, events, liburFallbackMap, allowClick, kbmCountBulan, kbmSeqMap, canRemoveMonth) {
   const firstDay = new Date(year, month, 1).getDay();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   let cellsHtml = '';
@@ -13044,13 +13077,19 @@ function buildMonthGridHtml(year, month, events, liburFallbackMap, allowClick, k
     cellsHtml += '</tr>';
   }
 
+  const ymStr = `${year}-${kaldikPad2(month + 1)}`;
   return `
     <div class="kaldik-month-card shadow-sm h-100">
       <div class="kaldik-month-hdr">
         <span>${KALDIK_NAMA_BULAN[month]} ${year}</span>
-        ${kbmCountBulan !== null && kbmCountBulan !== undefined
-          ? `<span class="badge bg-white text-success">${kbmCountBulan} KBM</span>`
-          : ''}
+        <div class="d-flex align-items-center gap-1">
+          ${kbmCountBulan !== null && kbmCountBulan !== undefined
+            ? `<span class="badge bg-white text-success">${kbmCountBulan} KBM</span>`
+            : ''}
+          ${canRemoveMonth
+            ? `<button type="button" class="btn btn-sm p-0 px-1 text-white border-0" style="line-height:1; opacity:0.85;" onclick="hapusBulanKosongKaldik('${ymStr}')" title="Hapus bulan tambahan kosong ini"><i class="fas fa-times"></i></button>`
+            : ''}
+        </div>
       </div>
       <table class="kaldik-grid">
         <thead>
@@ -13072,7 +13111,8 @@ function renderWorkspaceKaldikKBM() {
   const stats = hitungStatistikKaldik(events);
   const startIso = _kaldikState.tgl_mulai || stats.minIso;
   const endIso = stats.maxIso || _kaldikState.tgl_selesai || startIso;
-  const months = getMonthsSpan(startIso, endIso);
+  const months = getDisplayedMonthsKaldik(startIso, endIso);
+  const nextMo = getNextMonthObjKaldik(months);
   const isAdmin = isAdminKalender();
   const liburFallbackMap = buildLiburNasionalLookupMap(_kaldikNasionalAll, true);
 
@@ -13137,12 +13177,58 @@ function renderWorkspaceKaldikKBM() {
       ${isAdmin ? '<span class="ms-auto text-primary fw-semibold"><i class="fas fa-hand-pointer me-1"></i>Klik tanggal untuk ubah manual</span>' : ''}
     </div>
 
+    ${isAdmin ? `
+    <!-- Bar Tambah Bulan / Perpanjang KBM Manual -->
+    <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3 p-2 px-3 bg-white border rounded shadow-sm">
+      <div class="small text-muted">
+        <i class="fas fa-calendar-plus text-success me-1"></i>
+        <strong>Atur Rentang Bulan:</strong> Ditampilkan <strong>${months.length} bulan</strong>.
+        ${diffTarget < 0
+          ? `<span class="text-danger fw-semibold ms-1">Kurang ${Math.abs(diffTarget)} pertemuan KBM dari target ${_kaldikState.target_kbm}.</span>`
+          : ''}
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        ${diffTarget < 0 ? `
+        <button type="button" class="btn btn-sm btn-success fw-bold shadow-sm" onclick="lanjutkanKbmOtomatisKaldik()" title="Otomatis menambah pertemuan KBM dari tanggal setelah akhir Kaldik hingga pas target tanpa mengubah editan sebelumnya">
+          <i class="fas fa-forward me-1"></i> Lanjutkan Otomatis (+${Math.abs(diffTarget)} KBM)
+        </button>` : ''}
+        <button type="button" class="btn btn-sm btn-outline-success fw-semibold" onclick="tambahBulanBerikutnyaKaldik()">
+          <i class="fas fa-plus me-1"></i> Tambah ${KALDIK_NAMA_BULAN[nextMo.month]} ${nextMo.year}
+        </button>
+        <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" onclick="bukaModalTambahBulanKaldik()">
+          <i class="fas fa-calendar-alt me-1"></i> Pilih Bulan Lain...
+        </button>
+      </div>
+    </div>` : ''}
+
     <!-- Grid Kalender Multi-Bulan -->
     <div class="row g-3 mb-4">
       ${months.map(mo => {
         const kbmBln = stats.perBulan[mo.ym] ? stats.perBulan[mo.ym].kbm : 0;
-        return `<div class="col-xl-4 col-md-6 col-12">${buildMonthGridHtml(mo.year, mo.month, events, liburFallbackMap, isAdmin, kbmBln, stats.kbmSeqMap)}</div>`;
+        const hasAnyEv = !!stats.perBulan[mo.ym];
+        const canRemove = isAdmin && !hasAnyEv && (_kaldikExtraMonths || []).includes(mo.ym);
+        return `<div class="col-xl-4 col-md-6 col-12">${buildMonthGridHtml(mo.year, mo.month, events, liburFallbackMap, isAdmin, kbmBln, stats.kbmSeqMap, canRemove)}</div>`;
       }).join('')}
+      ${isAdmin ? `
+      <div class="col-xl-4 col-md-6 col-12">
+        <div class="h-100 d-flex flex-column justify-content-center align-items-center text-center p-4 rounded bg-light" style="border: 2px dashed #198754; min-height: 220px;">
+          <i class="fas fa-calendar-plus fa-2x text-success mb-2"></i>
+          <div class="fw-bold text-dark mb-1">Butuh Tambahan Bulan / KBM?</div>
+          <p class="small text-muted mb-3">Tambahkan bulan <strong>${KALDIK_NAMA_BULAN[nextMo.month]} ${nextMo.year}</strong> untuk klik tanggal KBM secara manual, atau lanjutkan otomatis.</p>
+          <div class="d-flex flex-wrap justify-content-center gap-2">
+            <button type="button" class="btn btn-sm btn-success fw-semibold" onclick="tambahBulanBerikutnyaKaldik()">
+              <i class="fas fa-plus me-1"></i> + ${KALDIK_NAMA_BULAN[nextMo.month]} ${nextMo.year}
+            </button>
+            <button type="button" class="btn btn-sm btn-outline-primary fw-semibold" onclick="bukaModalTambahBulanKaldik()">
+              Pilih Bulan Lain
+            </button>
+          </div>
+          ${diffTarget < 0 ? `
+          <button type="button" class="btn btn-sm btn-outline-success fw-bold mt-2" onclick="lanjutkanKbmOtomatisKaldik()">
+            <i class="fas fa-magic me-1"></i> Lanjutkan Otomatis (+${Math.abs(diffTarget)} KBM s.d. Target)
+          </button>` : ''}
+        </div>
+      </div>` : ''}
     </div>
 
     <!-- Daftar Hari Libur & Agenda TPQ -->
@@ -13289,6 +13375,268 @@ function simpanEditTanggalKaldik() {
   renderWorkspaceKaldikKBM();
 }
 
+// =========================================================
+// ===== TAMBAH BULAN MANUAL & LANJUTKAN KBM OTOMATIS ======
+// =========================================================
+
+function getCurrentKaldikRulesFromUIOrState_() {
+  const cfg = _kaldikState.config || {};
+  const hariLiburRutin = [];
+  const chkNodes = document.querySelectorAll('.kaldik-chk-libur');
+  if (chkNodes && chkNodes.length > 0) {
+    chkNodes.forEach(chk => { if (chk.checked) hariLiburRutin.push(Number(chk.value)); });
+  } else if (Array.isArray(cfg.hariLiburRutin)) {
+    cfg.hariLiburRutin.forEach(d => hariLiburRutin.push(Number(d)));
+  } else {
+    hariLiburRutin.push(0, 6);
+  }
+  const ikutEl = document.getElementById('kaldik_ikut_nasional');
+  const ikutKalenderNasional = ikutEl ? !!ikutEl.checked : (cfg.ikutKalenderNasional !== false);
+  const kegiatanRutinList = (Array.isArray(_kaldikRoutineRows) && _kaldikRoutineRows.length > 0)
+    ? _kaldikRoutineRows
+    : (Array.isArray(cfg.kegiatanRutinList) ? cfg.kegiatanRutinList : []);
+  const rentangLiburList = (Array.isArray(_kaldikCustomRangeRows) && _kaldikCustomRangeRows.length > 0)
+    ? _kaldikCustomRangeRows
+    : (Array.isArray(cfg.rentangLiburList) ? cfg.rentangLiburList : []);
+  return { hariLiburRutin, ikutKalenderNasional, kegiatanRutinList, rentangLiburList };
+}
+
+function evalSingleDayKaldikRule_(cursor, rules, liburNasionalMap) {
+  const iso = kaldikFormatDateISO(cursor);
+  const dow = cursor.getDay();
+  const hariLiburSet = new Set((rules.hariLiburRutin || []).map(Number));
+  const routineList = (rules.kegiatanRutinList || []).filter(r => r && r.aktif);
+  const customRanges = (rules.rentangLiburList || []).filter(r => r && r.mulai && r.selesai);
+
+  const matchedRange = customRanges.find(r => iso >= r.mulai && iso <= r.selesai);
+  const matchedNas = rules.ikutKalenderNasional ? liburNasionalMap[iso] : null;
+  const matchedRoutine = routineList.find(r => isDateMatchingRoutineRule(cursor, r));
+  const isHariLiburRutin = hariLiburSet.has(dow);
+
+  if (matchedRange) {
+    const isLibur = matchedRange.meliburkan !== false;
+    const tipe = isLibur ? (matchedRange.tipe === 'UJIAN' ? 'UJIAN' : 'LIBUR_CUSTOM') : 'AGENDA_KBM';
+    return {
+      tipe,
+      label: matchedRange.nama || (tipe === 'UJIAN' ? 'Ujian TPQ' : 'Libur Khusus TPQ'),
+      hitungKbm: !isLibur
+    };
+  }
+  if (isHariLiburRutin) {
+    if (matchedNas) {
+      return {
+        tipe: matchedNas.kategori === 'PHBI' ? 'PHBI' : 'PHBN',
+        label: matchedNas.nama,
+        hitungKbm: false
+      };
+    }
+    return {
+      tipe: 'LIBUR_RUTIN',
+      label: 'Libur Rutin (' + KALDIK_NAMA_HARI[dow] + ')',
+      hitungKbm: false
+    };
+  }
+  if (matchedNas && matchedNas.meliburkan) {
+    return {
+      tipe: matchedNas.kategori === 'PHBI' ? 'PHBI' : 'PHBN',
+      label: matchedNas.nama,
+      hitungKbm: false
+    };
+  }
+  if (matchedRoutine) {
+    return {
+      tipe: 'KEGIATAN_RUTIN',
+      label: matchedRoutine.nama || 'Kegiatan Rutin TPQ',
+      hitungKbm: false
+    };
+  }
+  return {
+    tipe: matchedNas ? 'AGENDA_KBM' : 'KBM',
+    label: matchedNas ? ('KBM (' + matchedNas.nama + ')') : 'KBM Aktif',
+    hitungKbm: true
+  };
+}
+
+function tambahBulanBerikutnyaKaldik() {
+  if (!isAdminKalender()) return;
+  const events = _kaldikState.events || {};
+  const stats = hitungStatistikKaldik(events);
+  const startIso = _kaldikState.tgl_mulai || stats.minIso;
+  const endIso = stats.maxIso || _kaldikState.tgl_selesai || startIso;
+  const months = getDisplayedMonthsKaldik(startIso, endIso);
+  const nextMo = getNextMonthObjKaldik(months);
+
+  if (!_kaldikExtraMonths.includes(nextMo.ym)) {
+    _kaldikExtraMonths.push(nextMo.ym);
+  }
+  _kaldikState.isDirty = true;
+  renderWorkspaceKaldikKBM();
+  showToast(`Bulan ${KALDIK_NAMA_BULAN[nextMo.month]} ${nextMo.year} ditambahkan. Klik tanggal untuk mengatur KBM/Libur.`, 'success');
+}
+
+function hapusBulanKosongKaldik(ym) {
+  if (!isAdminKalender()) return;
+  _kaldikExtraMonths = (_kaldikExtraMonths || []).filter(x => x !== ym);
+  renderWorkspaceKaldikKBM();
+}
+
+function lanjutkanKbmOtomatisKaldik() {
+  if (!isAdminKalender()) return;
+  const events = _kaldikState.events || {};
+  const stats = hitungStatistikKaldik(events);
+  const targetKbm = Number(_kaldikState.target_kbm) || 0;
+  const kekurangan = targetKbm - stats.totalKbm;
+  if (kekurangan <= 0) {
+    showToast('Total KBM sudah mencapai atau melebihi target!', 'info');
+    return;
+  }
+
+  const rules = getCurrentKaldikRulesFromUIOrState_();
+  if ((rules.hariLiburRutin || []).length >= 7) {
+    showToast('Tidak boleh memilih semua 7 hari sebagai hari libur rutin!', 'warning');
+    return;
+  }
+
+  const baseEnd = kaldikParseISO(stats.maxIso || _kaldikState.tgl_selesai || _kaldikState.tgl_mulai);
+  if (!baseEnd) {
+    showToast('Tanggal akhir Kaldik belum valid.', 'warning');
+    return;
+  }
+
+  const liburMap = buildLiburNasionalLookupMap(_kaldikNasionalAll, true);
+  let cursor = new Date(baseEnd.getFullYear(), baseEnd.getMonth(), baseEnd.getDate() + 1);
+  let addedKbm = 0;
+  let lastIso = stats.maxIso || _kaldikState.tgl_selesai;
+
+  for (let step = 0; step < 365 && addedKbm < kekurangan; step++) {
+    const iso = kaldikFormatDateISO(cursor);
+    if (!events[iso]) {
+      const ev = evalSingleDayKaldikRule_(cursor, rules, liburMap);
+      events[iso] = ev;
+      lastIso = iso;
+      if (ev.hitungKbm) addedKbm++;
+    }
+    cursor = new Date(cursor.getFullYear(), cursor.getMonth(), cursor.getDate() + 1);
+  }
+
+  _kaldikState.events = events;
+  const newStats = hitungStatistikKaldik(events);
+  if (newStats.minIso) _kaldikState.tgl_mulai = newStats.minIso;
+  if (newStats.maxIso) _kaldikState.tgl_selesai = newStats.maxIso;
+  _kaldikState.isDirty = true;
+
+  renderWorkspaceKaldikKBM();
+  showToast(`Berhasil melanjutkan +${addedKbm} pertemuan KBM otomatis hingga ${kaldikFormatIndo(lastIso)}! Jangan lupa klik Simpan.`, 'success');
+}
+
+function ensureModalTambahBulanKaldik() {
+  if (document.getElementById('modalTambahBulanKaldik')) return;
+  const div = document.createElement('div');
+  div.id = 'modalTambahBulanKaldik';
+  div.className = 'modal fade';
+  div.tabIndex = -1;
+  div.innerHTML = `
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content border-0 shadow">
+        <div class="modal-header bg-success text-white py-2">
+          <h6 class="modal-title fw-bold"><i class="fas fa-calendar-plus me-2"></i>Tambah Bulan Manual ke Kaldik</h6>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <div class="row g-2 mb-3">
+            <div class="col-7">
+              <label class="form-label fw-bold small mb-1">Pilih Bulan</label>
+              <select class="form-select" id="add_mo_kaldik_month">
+                ${KALDIK_NAMA_BULAN.map((b, i) => `<option value="${i}">${b}</option>`).join('')}
+              </select>
+            </div>
+            <div class="col-5">
+              <label class="form-label fw-bold small mb-1">Tahun</label>
+              <input type="number" class="form-control" id="add_mo_kaldik_year" min="2020" max="2040">
+            </div>
+          </div>
+          <div class="mb-2">
+            <label class="form-label fw-bold small mb-1">Isi Awal Bulan yang Ditambahkan</label>
+            <select class="form-select form-select-sm" id="add_mo_kaldik_mode">
+              <option value="EMPTY">Kosong dulu (saya klik tanggal KBM manual satu per satu)</option>
+              <option value="FILL_HOLIDAYS">Otomatis tandai Libur Rutin &amp; PHBN/PHBI saja (hari lain kosong)</option>
+              <option value="FILL_ALL">Otomatis isi penuh 1 bulan (KBM Aktif + Libur Rutin + PHBN/PHBI)</option>
+            </select>
+          </div>
+          <div class="small text-muted">Bulan yang ditambahkan tetap bisa diedit per tanggal kapan saja, dan tidak akan menimpa tanggal yang sudah ada isinya.</div>
+        </div>
+        <div class="modal-footer py-2 bg-light">
+          <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Batal</button>
+          <button type="button" class="btn btn-sm btn-success fw-bold" onclick="simpanTambahBulanManualKaldik()">
+            <i class="fas fa-plus me-1"></i> Tambahkan Bulan
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(div);
+}
+
+function bukaModalTambahBulanKaldik() {
+  if (!isAdminKalender()) return;
+  ensureModalTambahBulanKaldik();
+  const events = _kaldikState.events || {};
+  const stats = hitungStatistikKaldik(events);
+  const startIso = _kaldikState.tgl_mulai || stats.minIso;
+  const endIso = stats.maxIso || _kaldikState.tgl_selesai || startIso;
+  const months = getDisplayedMonthsKaldik(startIso, endIso);
+  const nextMo = getNextMonthObjKaldik(months);
+
+  document.getElementById('add_mo_kaldik_month').value = String(nextMo.month);
+  document.getElementById('add_mo_kaldik_year').value = String(nextMo.year);
+  document.getElementById('add_mo_kaldik_mode').value = 'EMPTY';
+
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('modalTambahBulanKaldik')).show();
+}
+
+function simpanTambahBulanManualKaldik() {
+  const month = parseInt(document.getElementById('add_mo_kaldik_month').value, 10);
+  const year = parseInt(document.getElementById('add_mo_kaldik_year').value, 10);
+  const mode = document.getElementById('add_mo_kaldik_mode').value;
+
+  if (isNaN(month) || month < 0 || month > 11 || isNaN(year) || year < 2020 || year > 2040) {
+    showToast('Bulan atau tahun tidak valid!', 'warning');
+    return;
+  }
+
+  const ym = `${year}-${kaldikPad2(month + 1)}`;
+  if (!_kaldikExtraMonths.includes(ym)) {
+    _kaldikExtraMonths.push(ym);
+  }
+
+  if (mode === 'FILL_HOLIDAYS' || mode === 'FILL_ALL') {
+    const rules = getCurrentKaldikRulesFromUIOrState_();
+    const liburMap = buildLiburNasionalLookupMap(_kaldikNasionalAll, true);
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    if (!_kaldikState.events) _kaldikState.events = {};
+
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dt = new Date(year, month, d);
+      const iso = kaldikFormatDateISO(dt);
+      if (_kaldikState.events[iso]) continue; // jangan timpa tanggal yang sudah ada
+      const ev = evalSingleDayKaldikRule_(dt, rules, liburMap);
+      if (mode === 'FILL_ALL' || !ev.hitungKbm) {
+        _kaldikState.events[iso] = ev;
+      }
+    }
+    const newStats = hitungStatistikKaldik(_kaldikState.events);
+    if (newStats.minIso) _kaldikState.tgl_mulai = newStats.minIso;
+    if (newStats.maxIso) _kaldikState.tgl_selesai = newStats.maxIso;
+  }
+
+  _kaldikState.isDirty = true;
+  const modal = bootstrap.Modal.getInstance(document.getElementById('modalTambahBulanKaldik'));
+  if (modal) modal.hide();
+
+  renderWorkspaceKaldikKBM();
+  showToast(`Bulan ${KALDIK_NAMA_BULAN[month]} ${year} berhasil ditambahkan!`, 'success');
+}
+
 function simpanKaldikKeServer() {
   const events = _kaldikState.events || {};
   if (Object.keys(events).length === 0) {
@@ -13302,6 +13650,15 @@ function simpanKaldikKeServer() {
   const syncTatapMuka = !!document.getElementById('kaldik_sync_tm')?.checked;
   const stats = hitungStatistikKaldik(events);
 
+  const cfgToSave = Object.assign({}, _kaldikState.config || {});
+  const emptyExtraMonths = (_kaldikExtraMonths || []).filter(ym => !stats.perBulan[ym]);
+  if (emptyExtraMonths.length > 0) {
+    cfgToSave.extraMonths = emptyExtraMonths;
+  } else {
+    delete cfgToSave.extraMonths;
+  }
+  _kaldikState.config = cfgToSave;
+
   const payload = {
     tahun_ajaran: ta,
     judul: judul,
@@ -13309,7 +13666,7 @@ function simpanKaldikKeServer() {
     tgl_selesai: _kaldikState.tgl_selesai || stats.maxIso,
     target_kbm: targetKbm,
     total_kbm: stats.totalKbm,
-    config: _kaldikState.config || {},
+    config: cfgToSave,
     events: events,
     syncTatapMuka: syncTatapMuka,
     updated_by: (typeof currentUser !== 'undefined' && currentUser) ? (currentUser.nama || currentUser.username) : 'Admin'
@@ -13407,7 +13764,7 @@ function cetakKaldik() {
   const stats = hitungStatistikKaldik(events);
   const startIso = _kaldikState.tgl_mulai || stats.minIso;
   const endIso = stats.maxIso || _kaldikState.tgl_selesai || startIso;
-  const months = getMonthsSpan(startIso, endIso);
+  const months = getDisplayedMonthsKaldik(startIso, endIso);
   const liburFallbackMap = buildLiburNasionalLookupMap(_kaldikNasionalAll, true);
   const importantList = Object.keys(events).sort()
     .map(iso => ({ iso, ...events[iso] }))

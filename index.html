@@ -14492,7 +14492,36 @@ function loadDataKelas() {
       _knkLokasiOptions = Array.from(lokasiSet).sort((a, b) => a.localeCompare(b));
       refreshShiftLokasiDatalistsKnk();
 
-      const activeData = data.filter(item => (Number(item.jml_santri) || 0) > 0);
+      const parseShiftSortKey = (raw) => {
+        const s = String(raw || '').trim();
+        if (!s || s === '-') return { group: 3, num: 999999, text: '' };
+        const timeMatch = s.match(/(\d{1,2})\s*[:.]\s*(\d{2})/);
+        if (timeMatch) {
+          const hh = parseInt(timeMatch[1], 10);
+          const mm = parseInt(timeMatch[2], 10);
+          return { group: 0, num: hh * 60 + mm, text: s.toLowerCase() };
+        }
+        const shiftMatch = s.match(/shift\s*(\d+)/i);
+        if (shiftMatch) {
+          return { group: 1, num: parseInt(shiftMatch[1], 10), text: s.toLowerCase() };
+        }
+        return { group: 2, num: 0, text: s.toLowerCase() };
+      };
+
+      const activeData = data
+        .filter(item => (Number(item.jml_santri) || 0) > 0)
+        .sort((a, b) => {
+          const ka = parseShiftSortKey(a.jam_masuk);
+          const kb = parseShiftSortKey(b.jam_masuk);
+          if (ka.group !== kb.group) return ka.group - kb.group;
+          if (ka.num !== kb.num) return ka.num - kb.num;
+          const tCmp = ka.text.localeCompare(kb.text, undefined, { numeric: true });
+          if (tCmp !== 0) return tCmp;
+          const ra = KENAIKAN_LEVEL_ORDER.indexOf(extractTingkatKelasKenaikan(a.nama_kelas));
+          const rb = KENAIKAN_LEVEL_ORDER.indexOf(extractTingkatKelasKenaikan(b.nama_kelas));
+          if (ra !== rb) return (ra === -1 ? 999 : ra) - (rb === -1 ? 999 : rb);
+          return String(a.nama_kelas || '').localeCompare(String(b.nama_kelas || ''), undefined, { numeric: true });
+        });
       if (activeData.length === 0) {
         container.innerHTML = '<div class="alert alert-info">Tidak ada kelas dengan santri aktif ditemukan</div>';
         return;

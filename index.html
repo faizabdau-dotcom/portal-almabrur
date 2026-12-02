@@ -2090,19 +2090,23 @@ function loadSiaSantri(nis, namaSantri, tahunAjaran) {
       if (elS) elS.textContent = res.sakit;
       if (elI) elI.textContent = res.izin;
       if (elA) elA.textContent = res.alpa;
-      if (elPersen) elPersen.textContent = res.persenKehadiran + '%';
+      if (elPersen) elPersen.textContent = res.totalPertemuan > 0 ? (res.persenKehadiran + '%') : '-';
       if (elRasio) elRasio.textContent = res.hadir + ' dari ' + res.totalPertemuan + ' Pertemuan';
       
       if (elBar) {
-        elBar.style.width = res.persenKehadiran + '%';
-        elBar.classList.remove('bg-success', 'bg-warning', 'bg-danger');
-        if (res.persenKehadiran >= 80) elBar.classList.add('bg-success');
+        elBar.style.width = (res.totalPertemuan > 0 ? res.persenKehadiran : 0) + '%';
+        elBar.classList.remove('bg-success', 'bg-warning', 'bg-danger', 'bg-secondary');
+        if (res.totalPertemuan === 0) elBar.classList.add('bg-secondary');
+        else if (res.persenKehadiran >= 80) elBar.classList.add('bg-success');
         else if (res.persenKehadiran >= 60) elBar.classList.add('bg-warning');
         else elBar.classList.add('bg-danger');
       }
       
       if (elSub) {
-        elSub.textContent = 'Tahun Ajaran ' + (res.tahunAjaran || tahunAjaran || 'Aktif') + ' | Total Kehadiran: ' + res.hadir + ' dari ' + res.totalPertemuan + ' pertemuan';
+        const taLbl = res.tahunAjaran || tahunAjaran || 'Aktif';
+        elSub.textContent = res.totalPertemuan > 0
+          ? ('Tahun Ajaran ' + taLbl + ' | Total Kehadiran: ' + res.hadir + ' dari ' + res.totalPertemuan + ' pertemuan')
+          : ('Tahun Ajaran ' + taLbl + ' | Belum ada presensi tercatat');
       }
     })
     .withFailureHandler(function(err) {

@@ -14454,11 +14454,15 @@ function loadKelasPage() {
 }
 
 let _rekapSantriCountByKelas = {}; // { 'JILID 1 A': { total, l, p } }
+let _rekapKelasMapCache = {};      // { 'JILID 1 A': item }
 
 function loadDataKelas() {
   const container = document.getElementById('kelasResultContainer');
   if (!container) return;
   container.innerHTML = '<div class="text-center py-4"><div class="spinner-border text-primary" role="status"></div><p class="mt-2 text-muted">Memuat data kelas...</p></div>';
+
+  const isAdminKelas = typeof currentUser !== 'undefined' && currentUser &&
+    (currentUser.role === 'super_admin' || currentUser.role === 'admin');
 
   google.script.run
     .withSuccessHandler(function(data) {
@@ -14468,6 +14472,9 @@ function loadDataKelas() {
       }
 
       _rekapSantriCountByKelas = {};
+      _rekapKelasMapCache = {};
+      const shiftSet = new Set(_knkShiftOptions || []);
+      const lokasiSet = new Set(_knkLokasiOptions || []);
       data.forEach(item => {
         const kU = String(item.nama_kelas || '').trim().toUpperCase();
         if (kU) {
@@ -14476,8 +14483,14 @@ function loadDataKelas() {
             l: Number(item.jml_l) || 0,
             p: Number(item.jml_p) || 0
           };
+          _rekapKelasMapCache[kU] = item;
         }
+        if (item.jam_masuk && item.jam_masuk !== '-') shiftSet.add(String(item.jam_masuk).trim());
+        if (item.lokasi_kelas && item.lokasi_kelas !== '-') lokasiSet.add(String(item.lokasi_kelas).trim());
       });
+      _knkShiftOptions = Array.from(shiftSet).sort((a, b) => a.localeCompare(b));
+      _knkLokasiOptions = Array.from(lokasiSet).sort((a, b) => a.localeCompare(b));
+      refreshShiftLokasiDatalistsKnk();
 
       const activeData = data.filter(item => (Number(item.jml_santri) || 0) > 0);
       if (activeData.length === 0) {
@@ -14497,6 +14510,7 @@ function loadDataKelas() {
               <th class="text-center">L / P</th>
               <th>Wali Kelas</th>
               <th>Catatan Terakhir Jurnal</th>
+              ${isAdminKelas ? '<th width="90px" class="text-center">Aksi</th>' : ''}
             </tr>
           </thead>
           <tbody>
@@ -14514,6 +14528,12 @@ function loadDataKelas() {
             <td class="text-center">${item.jml_l} L / ${item.jml_p} P</td>
             <td>${escapeHtmlKnk(item.wali_kelas || '-')}</td>
             <td><small class="text-muted">${escapeHtmlKnk(item.jurnal_terakhir)}</small></td>
+            ${isAdminKelas ? `
+            <td class="text-center">
+              <button type="button" class="btn btn-sm btn-warning fw-semibold" data-kelas="${escapeHtmlKnk(item.nama_kelas)}" onclick="bukaModalEditSatuKelas(this)" title="Ubah informasi kelas ${escapeHtmlKnk(item.nama_kelas)}">
+                <i class="fas fa-edit"></i> Edit
+              </button>
+            </td>` : ''}
           </tr>
         `;
       });
@@ -16586,6 +16606,157 @@ function simpanModalAturKelas() {
       Swal.fire('Error', err.message || String(err), 'error');
     })
     .simpanPengaturanKelasBatch(payloadList);
+}
+
+// =========================================================
+// ===== MODAL EDIT INFORMASI SATU KELAS (PER BARIS) =======
+// =========================================================
+
+function ensureModalEditSatuKelas() {
+  if (document.getElementById('modalEditSatuKelas')) return;
+  const div = document.createElement('div');
+  div.id = 'modalEditSatuKelas';
+  div.className = 'modal fade';
+  div.tabIndex = -1;
+  div.innerHTML = `
+    <div class="modal-dialog modal-dialog-centered">
+      <div class="modal-content border-0 shadow">
+        <div class="modal-header bg-warning text-dark py-2">
+          <h6 class="modal-title fw-bold"><i class="fas fa-edit me-2"></i>Edit Informasi Kelas</h6>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body p-3">
+          <input type="hidden" id="edit_sk_kelas">
+          <div class="p-2 px-3 bg-light border rounded mb-3 d-flex justify-content-between align-items-center">
+            <div>
+              <div class="small text-muted">Nama Kelas</div>
+              <div class="fw-bold text-primary fs-6" id="edit_sk_nama_label">-</div>
+            </div>
+            <div class="text-end">
+              <div class="small text-muted">Total Santri</div>
+              <span class="badge bg-dark" id="edit_sk_santri_badge">0</span>
+            </div>
+          </div>
+
+          <div class="mb-3">
+            <label class="form-label fw-bold small mb-1"><i class="fas fa-chalkboard-teacher text-success me-1"></i>Wali Kelas</label>
+            <select class="form-select" id="edit_sk_wali">
+              <option value="">-- Memuat daftar guru... --</option>
+            </select>
+          </div>
+
+          <div class="mb-3">
+            <label class="form-label fw-bold small mb-1"><i class="fas fa-clock text-warning me-1"></i>Shift / Jam Masuk</label>
+            <input type="text" list="knk_shift_datalist" class="form-control" id="edit_sk_shift" placeholder="Misal: Shift 1 / 15:30 - 17:00">
+          </div>
+
+          <div class="mb-3">
+            <label class="form-label fw-bold small mb-1"><i class="fas fa-map-marker-alt text-danger me-1"></i>Lokasi Kelas</label>
+            <input type="text" list="knk_lokasi_datalist" class="form-control" id="edit_sk_lokasi" placeholder="Misal: GEDUNG TPQ LANTAI 1">
+          </div>
+
+          <div class="row g-2">
+            <div class="col-5">
+              <label class="form-label fw-bold small mb-1"><i class="fas fa-users text-primary me-1"></i>Kapasitas</label>
+              <input type="number" class="form-control" id="edit_sk_kapasitas" min="1" max="200" placeholder="20">
+            </div>
+            <div class="col-7">
+              <label class="form-label fw-bold small mb-1"><i class="fas fa-calendar-week text-info me-1"></i>Jadwal Hari</label>
+              <input type="text" class="form-control" id="edit_sk_jadwal" placeholder="Misal: Senin - Jumat">
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer py-2 bg-light">
+          <button type="button" class="btn btn-sm btn-secondary" data-bs-dismiss="modal">Batal</button>
+          <button type="button" class="btn btn-sm btn-success fw-bold" id="btnSimpanEditSatuKelas" onclick="simpanEditSatuKelas()">
+            <i class="fas fa-save me-1"></i> Simpan Perubahan
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(div);
+}
+
+function bukaModalEditSatuKelas(btnEl) {
+  const namaKelas = typeof btnEl === 'string'
+    ? btnEl.trim()
+    : String(btnEl && btnEl.dataset ? btnEl.dataset.kelas : '').trim();
+  if (!namaKelas) return;
+
+  ensureModalEditSatuKelas();
+  const item = _rekapKelasMapCache[namaKelas.toUpperCase()] || { nama_kelas: namaKelas };
+  const rawWali = item.wali_kelas && item.wali_kelas !== '-' ? String(item.wali_kelas).trim() : '';
+  const rawShift = item.jam_masuk && item.jam_masuk !== '-' ? String(item.jam_masuk).trim() : '';
+  const rawLokasi = item.lokasi_kelas && item.lokasi_kelas !== '-' ? String(item.lokasi_kelas).trim() : '';
+
+  document.getElementById('edit_sk_kelas').value = namaKelas;
+  document.getElementById('edit_sk_nama_label').textContent = namaKelas;
+  document.getElementById('edit_sk_santri_badge').textContent =
+    `${Number(item.jml_santri) || 0} Santri (${Number(item.jml_l) || 0}L / ${Number(item.jml_p) || 0}P)`;
+  document.getElementById('edit_sk_shift').value = rawShift;
+  document.getElementById('edit_sk_lokasi').value = rawLokasi;
+  document.getElementById('edit_sk_kapasitas').value = item.kapasitas !== undefined && item.kapasitas !== null ? item.kapasitas : '';
+  document.getElementById('edit_sk_jadwal').value = item.jadwal || '';
+
+  const waliSel = document.getElementById('edit_sk_wali');
+  const fillWaliDropdown = () => {
+    const normWali = normalizeWaliGuruNameKnk(rawWali);
+    if (waliSel) waliSel.innerHTML = buildWaliKelasSelectOptionsKnk(normWali);
+  };
+
+  if (!_knkGuruLoaded) {
+    if (waliSel) waliSel.innerHTML = '<option value="">-- Memuat daftar guru... --</option>';
+    loadGuruListUntukKenaikan(fillWaliDropdown);
+  } else {
+    fillWaliDropdown();
+  }
+
+  bootstrap.Modal.getOrCreateInstance(document.getElementById('modalEditSatuKelas')).show();
+}
+
+function simpanEditSatuKelas() {
+  const kelas = String(document.getElementById('edit_sk_kelas')?.value || '').trim();
+  if (!kelas) return;
+
+  const wali = String(document.getElementById('edit_sk_wali')?.value || '').trim();
+  const shift = String(document.getElementById('edit_sk_shift')?.value || '').trim();
+  const lokasi = String(document.getElementById('edit_sk_lokasi')?.value || '').trim();
+  const kapasitas = String(document.getElementById('edit_sk_kapasitas')?.value || '').trim();
+  const jadwal = String(document.getElementById('edit_sk_jadwal')?.value || '').trim();
+
+  const btn = document.getElementById('btnSimpanEditSatuKelas');
+  if (btn) btn.disabled = true;
+  showLoading('Menyimpan informasi kelas ' + kelas + '...');
+
+  google.script.run
+    .withSuccessHandler(function(resp) {
+      hideLoading();
+      if (btn) btn.disabled = false;
+      if (resp && resp.success) {
+        const kKey = kelas.toUpperCase();
+        _knkWaliInitialMap[kKey] = wali;
+        _knkWaliKelasMap[kKey] = wali;
+        _knkShiftInitialMap[kKey] = shift;
+        _knkShiftKelasMap[kKey] = shift;
+
+        const modalEl = document.getElementById('modalEditSatuKelas');
+        if (modalEl) bootstrap.Modal.getOrCreateInstance(modalEl).hide();
+        loadDataKelas();
+        if (_knkRawPayload && document.getElementById('knk_summary_tbody')) {
+          updateRingkasanKenaikanRealtime();
+        }
+        showToast('Informasi kelas ' + kelas + ' berhasil diperbarui!', 'success');
+      } else {
+        Swal.fire('Gagal', (resp && resp.message) || 'Gagal menyimpan perubahan kelas', 'error');
+      }
+    })
+    .withFailureHandler(function(err) {
+      hideLoading();
+      if (btn) btn.disabled = false;
+      Swal.fire('Error', err.message || String(err), 'error');
+    })
+    .simpanPengaturanKelasBatch([{ kelas, wali, shift, lokasi, kapasitas, jadwal }]);
 }
 </script>
 
